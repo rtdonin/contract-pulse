@@ -1,0 +1,133 @@
+@startuml ContractPulse Component Diagram
+!theme plain
+skinparam componentStyle uml2
+skinparam backgroundColor #FEFEFE
+skinparam component {
+    BackgroundColor #E8F4FD
+    BorderColor #1E88E5
+    ArrowColor #424242
+}
+skinparam database {
+    BackgroundColor #FFF3E0
+    BorderColor #FB8C00
+}
+skinparam queue {
+    BackgroundColor #F3E5F5
+    BorderColor #8E24AA
+}
+skinparam cloud {
+    BackgroundColor #E8F5E9
+    BorderColor #43A047
+}
+
+title ContractPulse - System Architecture
+
+actor "Small Business\nUser" as user
+actor "Admin" as admin
+
+cloud "External Services" {
+    [SAM.gov API] as samapi
+    [Email Service\n(SendGrid/SES)] as email
+}
+
+package "Frontend" {
+    [React SPA] as frontend
+}
+
+package "API Layer" {
+    [Spring Boot\nAPI Gateway] as api
+    [Spring Security\nOAuth2/JWT] as security
+    [Rate Limiter] as ratelimit
+}
+
+package "Core Services" {
+    [Opportunity\nService] as oppsvc
+    [Search\nService] as searchsvc
+    [User\nService] as usersvc
+    [Notification\nService] as notifysvc
+    [Saved Search\nService] as savedsvc
+}
+
+package "Background Workers" {
+    [SAM.gov Sync\nWorker] as syncworker
+    [Alert\nWorker] as alertworker
+    [Cleanup\nWorker] as cleanupworker
+}
+
+database "PostgreSQL" {
+    [Opportunities]
+    [Users]
+    [Saved Searches]
+    [Favorites]
+    [Audit Log]
+}
+
+database "Redis" {
+    [Search Cache]
+    [Session Store]
+    [Rate Limit\nCounters]
+}
+
+queue "RabbitMQ" {
+    [sync.queue] as syncq
+    [alert.queue] as alertq
+    [notification.queue] as notifyq
+}
+
+' User interactions
+user --> frontend
+admin --> frontend
+frontend --> api : HTTPS/REST
+
+' API Layer connections
+api --> security
+api --> ratelimit
+ratelimit --> [Rate Limit\nCounters]
+security --> [Session Store]
+
+' API to Services
+api --> oppsvc
+api --> searchsvc
+api --> usersvc
+api --> savedsvc
+
+' Services to Data
+oppsvc --> [Opportunities]
+searchsvc --> [Opportunities]
+searchsvc --> [Search Cache]
+usersvc --> [Users]
+savedsvc --> [Saved Searches]
+oppsvc --> [Favorites]
+usersvc --> [Audit Log]
+
+' Message Queue interactions
+oppsvc --> syncq : publish
+savedsvc --> alertq : publish
+notifysvc --> notifyq : publish
+
+' Workers
+syncworker --> syncq : consume
+syncworker --> samapi : fetch opportunities
+syncworker --> [Opportunities] : upsert
+
+alertworker --> alertq : consume
+alertworker --> [Saved Searches] : check matches
+alertworker --> notifyq : publish alerts
+
+cleanupworker --> [Opportunities] : archive old
+
+notifysvc --> notifyq : consume
+notifysvc --> email : send
+
+' Scheduled triggers
+note right of syncworker
+  Runs every 15 minutes
+  via Spring @Scheduled
+end note
+
+note right of alertworker
+  Triggered when new
+  opportunities arrive
+end note
+
+@enduml

@@ -1,0 +1,199 @@
+@startuml ContractPulse ERD
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam linetype ortho
+
+skinparam entity {
+    BackgroundColor #E3F2FD
+    BorderColor #1565C0
+}
+
+title ContractPulse - Entity Relationship Diagram
+
+entity "users" as users {
+    * **id** : UUID <<PK>>
+    --
+    * email : VARCHAR(255) <<unique>>
+    * password_hash : VARCHAR(255)
+    * first_name : VARCHAR(100)
+    * last_name : VARCHAR(100)
+      company_name : VARCHAR(255)
+      phone : VARCHAR(20)
+    * role : VARCHAR(50) <<enum>>
+    * tier : VARCHAR(20) <<enum>>
+    * email_verified : BOOLEAN
+      email_verified_at : TIMESTAMP
+    * is_active : BOOLEAN
+    * created_at : TIMESTAMP
+    * updated_at : TIMESTAMP
+    --
+    role: ADMIN, USER
+    tier: FREE, PREMIUM
+}
+
+entity "opportunities" as opportunities {
+    * **id** : UUID <<PK>>
+    --
+    * sam_opportunity_id : VARCHAR(100) <<unique>>
+    * notice_id : VARCHAR(100)
+    * title : VARCHAR(500)
+      description : TEXT
+    * agency : VARCHAR(255)
+      sub_agency : VARCHAR(255)
+      office : VARCHAR(255)
+      naics_code : VARCHAR(10)
+      naics_description : VARCHAR(255)
+      psc_code : VARCHAR(10)
+      set_aside_type : VARCHAR(100)
+      set_aside_code : VARCHAR(20)
+    * notice_type : VARCHAR(50)
+      response_deadline : TIMESTAMP
+      archive_date : TIMESTAMP
+      posted_date : TIMESTAMP
+      modified_date : TIMESTAMP
+      place_of_performance_city : VARCHAR(100)
+      place_of_performance_state : VARCHAR(50)
+      place_of_performance_zip : VARCHAR(20)
+      place_of_performance_country : VARCHAR(100)
+      estimated_value_low : DECIMAL(15,2)
+      estimated_value_high : DECIMAL(15,2)
+      award_amount : DECIMAL(15,2)
+      awardee_name : VARCHAR(255)
+      source_url : VARCHAR(500)
+    * status : VARCHAR(50)
+    * created_at : TIMESTAMP
+    * updated_at : TIMESTAMP
+    --
+    notice_type: PRESOLICITATION,
+      SOLICITATION, AWARD,
+      INTENT_TO_BUNDLE, etc.
+    status: ACTIVE, ARCHIVED,
+      CANCELLED, AWARDED
+}
+
+entity "saved_searches" as saved_searches {
+    * **id** : UUID <<PK>>
+    --
+    * user_id : UUID <<FK>>
+    * name : VARCHAR(100)
+    * filters : JSONB
+    * alert_enabled : BOOLEAN
+      alert_frequency : VARCHAR(20)
+      last_alerted_at : TIMESTAMP
+      last_result_count : INTEGER
+    * is_active : BOOLEAN
+    * created_at : TIMESTAMP
+    * updated_at : TIMESTAMP
+    --
+    filters contains:
+    - keywords
+    - naics_codes[]
+    - set_aside_types[]
+    - agencies[]
+    - states[]
+    - notice_types[]
+    - posted_within_days
+    - min_value / max_value
+}
+
+entity "favorites" as favorites {
+    * **id** : UUID <<PK>>
+    --
+    * user_id : UUID <<FK>>
+    * opportunity_id : UUID <<FK>>
+      notes : TEXT
+    * created_at : TIMESTAMP
+    --
+    <<unique(user_id, opportunity_id)>>
+}
+
+entity "alert_history" as alert_history {
+    * **id** : UUID <<PK>>
+    --
+    * saved_search_id : UUID <<FK>>
+    * sent_at : TIMESTAMP
+    * opportunity_count : INTEGER
+    * status : VARCHAR(20)
+      error_message : TEXT
+    --
+    status: SENT, FAILED, SKIPPED
+}
+
+entity "naics_codes" as naics_codes {
+    * **code** : VARCHAR(10) <<PK>>
+    --
+    * title : VARCHAR(255)
+      description : TEXT
+    * sector : VARCHAR(100)
+    --
+    Reference table for
+    NAICS code lookups
+}
+
+entity "set_aside_types" as set_aside_types {
+    * **code** : VARCHAR(20) <<PK>>
+    --
+    * name : VARCHAR(100)
+    * description : TEXT
+    --
+    e.g., SBA, 8(a), WOSB,
+    SDVOSB, HUBZone
+}
+
+entity "agencies" as agencies {
+    * **code** : VARCHAR(50) <<PK>>
+    --
+    * name : VARCHAR(255)
+      parent_code : VARCHAR(50)
+    * level : INTEGER
+    --
+    Hierarchical agency
+    structure
+}
+
+entity "sync_logs" as sync_logs {
+    * **id** : UUID <<PK>>
+    --
+    * started_at : TIMESTAMP
+    * completed_at : TIMESTAMP
+    * status : VARCHAR(20)
+    * records_fetched : INTEGER
+    * records_created : INTEGER
+    * records_updated : INTEGER
+      error_message : TEXT
+    --
+    status: RUNNING, COMPLETED,
+      FAILED
+}
+
+entity "audit_logs" as audit_logs {
+    * **id** : UUID <<PK>>
+    --
+      user_id : UUID <<FK>>
+    * action : VARCHAR(100)
+    * entity_type : VARCHAR(50)
+      entity_id : UUID
+    * ip_address : VARCHAR(45)
+    * user_agent : TEXT
+    * details : JSONB
+    * created_at : TIMESTAMP
+    --
+    For compliance and
+    security tracking
+}
+
+' Relationships
+users ||--o{ saved_searches : "creates"
+users ||--o{ favorites : "saves"
+users ||--o{ audit_logs : "generates"
+
+opportunities ||--o{ favorites : "favorited by"
+opportunities }o--|| naics_codes : "classified by"
+opportunities }o--|| set_aside_types : "restricted to"
+opportunities }o--|| agencies : "posted by"
+
+saved_searches ||--o{ alert_history : "triggers"
+
+agencies |o--o| agencies : "parent/child"
+
+@enduml

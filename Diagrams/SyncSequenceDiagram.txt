@@ -1,0 +1,164 @@
+@startuml SAM.gov Sync Job Sequence
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam sequenceArrowThickness 2
+skinparam participantBorderColor #1565C0
+skinparam participantBackgroundColor #E3F2FD
+skinparam actorBorderColor #2E7D32
+skinparam actorBackgroundColor #E8F5E9
+skinparam databaseBorderColor #FB8C00
+skinparam databaseBackgroundColor #FFF3E0
+skinparam queueBorderColor #8E24AA
+skinparam queueBackgroundColor #F3E5F5
+
+title SAM.gov Opportunity Sync - Sequence Diagram
+
+actor "Scheduler\n(@Scheduled)" as scheduler
+participant "SyncJobService" as syncjob
+participant "SAMGovClient" as samclient
+participant "OpportunityMapper" as mapper
+participant "OpportunityRepository" as opprepo
+participant "AlertTriggerService" as alertsvc
+database "PostgreSQL" as db
+queue "RabbitMQ" as rabbit
+participant "SAM.gov API" as samapi
+
+== Scheduled Trigger (Every 15 minutes) ==
+
+scheduler -> syncjob : triggerSync()
+activate syncjob
+
+syncjob -> db : createSyncLog(RUNNING)
+db --> syncjob : syncLogId
+
+syncjob -> samclient : fetchOpportunities(lastSyncTimestamp)
+activate samclient
+
+loop Paginated API Calls
+    samclient -> samapi : GET /opportunities\n?postedFrom={timestamp}\n&limit=100&offset={n}
+    activate samapi
+    samapi --> samclient : OpportunitiesResponse\n(JSON)
+    deactivate samapi
+    
+    alt Rate Limited (429)
+        samclient -> samclient : exponentialBackoff()
+        samclient -> samapi : retry request
+    end
+end
+
+samclient --> syncjob : List<RawOpportunity>
+deactivate samclient
+
+== Process Each Opportunity ==
+
+loop For Each RawOpportunity
+    syncjob -> mapper : toEntity(rawOpportunity)
+    activate mapper
+    mapper --> syncjob : Opportunity entity
+    deactivate mapper
+    
+    syncjob -> opprepo : findBySamOpportunityId(id)
+    activate opprepo
+    opprepo -> db : SELECT * FROM opportunities\nWHERE sam_opportunity_id = ?
+    db --> opprepo : existing or null
+    opprepo --> syncjob : Optional<Opportunity>
+    deactivate opprepo
+    
+    alt Opportunity Exists
+        syncjob -> syncjob : mergeChanges(existing, new)
+        syncjob -> opprepo : save(updated)
+        opprepo -> db : UPDATE opportunities SET ...
+        syncjob -> syncjob : incrementUpdatedCount()
+    else New Opportunity
+        syncjob -> opprepo : save(new)
+        opprepo -> db : INSERT INTO opportunities ...
+        syncjob -> syncjob : incrementCreatedCount()
+        
+        note right of syncjob
+            Track new opportunity IDs
+            for alert processing
+        end note
+    end
+end
+
+== Trigger Alert Processing ==
+
+syncjob -> alertsvc : processNewOpportunities(newOpportunityIds)
+activate alertsvc
+
+alertsvc -> rabbit : publish(AlertMessage)\nto alert.queue
+activate rabbit
+rabbit --> alertsvc : ack
+deactivate rabbit
+
+alertsvc --> syncjob : triggered
+deactivate alertsvc
+
+== Finalize Sync ==
+
+syncjob -> db : updateSyncLog(syncLogId,\nCOMPLETED, counts)
+db --> syncjob : updated
+
+syncjob --> scheduler : SyncResult(created, updated, errors)
+deactivate syncjob
+
+== Async Alert Processing ==
+
+participant "AlertWorker" as alertworker
+participant "SavedSearchRepository" as searchrepo
+participant "NotificationService" as notifysvc
+queue "notification.queue" as notifyq
+
+rabbit -> alertworker : consume AlertMessage
+activate alertworker
+
+alertworker -> searchrepo : findActiveSearchesWithAlerts()
+activate searchrepo
+searchrepo -> db : SELECT * FROM saved_searches\nWHERE alert_enabled = true
+db --> searchrepo : List<SavedSearch>
+searchrepo --> alertworker : savedSearches
+deactivate searchrepo
+
+loop For Each SavedSearch
+    alertworker -> alertworker : matchOpportunities(\nsavedSearch.filters,\nnewOpportunities)
+    
+    alt Matches Found
+        alertworker -> notifysvc : queueAlert(\nuserId, matches)
+        activate notifysvc
+        notifysvc -> notifyq : publish(NotificationMessage)
+        notifysvc --> alertworker : queued
+        deactivate notifysvc
+        
+        alertworker -> db : INSERT INTO alert_history\n(saved_search_id, sent_at, count)
+        
+        alertworker -> db : UPDATE saved_searches\nSET last_alerted_at = NOW()
+    end
+end
+
+alertworker -> rabbit : ack
+deactivate alertworker
+
+== Email Delivery (Async) ==
+
+participant "NotificationWorker" as notifyworker
+participant "EmailService" as emailsvc
+participant "SendGrid" as sendgrid
+
+notifyq -> notifyworker : consume NotificationMessage
+activate notifyworker
+
+notifyworker -> emailsvc : sendAlertEmail(\nuser, opportunities)
+activate emailsvc
+
+emailsvc -> sendgrid : POST /mail/send
+activate sendgrid
+sendgrid --> emailsvc : 202 Accepted
+deactivate sendgrid
+
+emailsvc --> notifyworker : sent
+deactivate emailsvc
+
+notifyworker -> notifyq : ack
+deactivate notifyworker
+
+@enduml

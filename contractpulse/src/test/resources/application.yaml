@@ -1,0 +1,49 @@
+spring:
+    application:
+        name: contractpulse-test
+
+    datasource:
+        url: jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=PostgreSQL
+        driver-class-name: org.h2.Driver
+        username: sa
+        password:
+
+    jpa:
+        hibernate:
+            ddl-auto: create-drop
+        show-sql: true
+        properties:
+            hibernate:
+                format_sql: true
+                dialect: org.hibernate.dialect.H2Dialect
+
+    flyway:
+        enabled: false
+
+    data:
+        redis:
+            host: localhost
+            port: 6379
+
+    rabbitmq:
+        host: localhost
+        port: 5672
+        username: guest
+        password: guest
+
+    security:
+        user:
+            name: test
+            password: test
+
+server:
+    port: 8081
+
+jwt:
+    secret: TestSecretKeyThatIsAtLeast256BitsLongForTesting12345678
+    expiration: 86400000
+
+sam:
+    api:
+        base-url: https://api.sam.gov/opportunities/v2/search
+        key: test-key
